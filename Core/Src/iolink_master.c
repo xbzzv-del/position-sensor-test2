@@ -74,9 +74,11 @@
 #define IOL_PHY_EN_ENABLE_US 10u   /* driver enable delay (datasheet typ 4 us) */
 #define IOL_PHY_EN_DISABLE_US 10u /* driver release delay (datasheet typ 4 us) */
 
-#define IOL_WAKE_PULSE_US   85u     /* WURQ pulse width. Raw capture of   */
-                                /* the official master shows an ~82 us */
-                                /* HIGH pulse from the idle-LOW line. */
+#define IOL_WAKE_PULSE_US   70u     /* WURQ delay. iol_phy_en(true) adds   */
+                                /* ~15us of EN-enable delay, so the   */
+                                /* on-wire pulse is ~85us - next to   */
+                                /* the official master's 82.1us and   */
+                                /* inside the 60..100us tWU window.   */
 #define IOL_WAKE_SETTLE_US  600u   /* official: first M-seq ~543 us later */
 #define IOL_BYTE_TIMEOUT_MS 3u    /* per-transaction reply timeout @COM3   */
 #define IOL_SLOW_TIMEOUT_MS 10u   /* reply timeout for COM1 probes        */
