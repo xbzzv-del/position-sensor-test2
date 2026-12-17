@@ -333,6 +333,7 @@ void iolink_master_attach(UART_HandleTypeDef *huart)
     iol_phy_en(false);
 }
 
+
 void iolink_master_wake(void)
 {
     /*
@@ -381,6 +382,7 @@ void iolink_master_wake(void)
     iol_delay_us(50u);                   /* let the released line level settle */
     iol_cq_idle_high = swuart_line_level(); /* diagnostic: device-driven HIGH?  */
 }
+
 
 /**
  * Type_0 read on the page channel (used for the startup probe and the
