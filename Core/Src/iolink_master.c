@@ -74,11 +74,10 @@
 #define IOL_PHY_EN_ENABLE_US 10u   /* driver enable delay (datasheet typ 4 us) */
 #define IOL_PHY_EN_DISABLE_US 10u /* driver release delay (datasheet typ 4 us) */
 
-#define IOL_WAKE_PULSE_US   70u     /* WURQ delay. iol_phy_en(true) adds   */
-                                /* ~15us of EN-enable delay, so the   */
-                                /* on-wire pulse is ~85us - next to   */
-                                /* the official master's 82.1us and   */
-                                /* inside the 60..100us tWU window.   */
+/* WURQ pulse width is SWEPT across the establish attempts (see
+ * iolink_master_wake): the exact wake window of the ENA36IL is unknown
+ * (TIOL112 uses 75..85 us in Hi-Z mode; the official master sends
+ * 82.1 us). Measured: commanded delay + ~15 us EN-enable delay. */
 #define IOL_WAKE_SETTLE_US  600u   /* official: first M-seq ~543 us later */
 #define IOL_BYTE_TIMEOUT_MS 3u    /* per-transaction reply timeout @COM3   */
 #define IOL_SLOW_TIMEOUT_MS 10u   /* reply timeout for COM1 probes        */
@@ -337,19 +336,24 @@ void iolink_master_attach(UART_HandleTypeDef *huart)
 void iolink_master_wake(void)
 {
     /*
-     * WURQ, exact replica of the official USB master (raw capture
-     * 20261217-0003_01): the released C/Q line idles LOW; the master
-     * drives the line HIGH for ~82 us (500 mA source pulse), then
-     * releases it (the line falls back to LOW) and sends the first
-     * probe M-sequence ~543 us later. No pre-bias, no line-holding
-     * after the pulse.
-     * NOTE: the line also idles LOW once the device is woken (the
-     * device only drives C/Q during its replies), so the sampled
-     * level is a sanity value, not a wake success indicator.
+     * WURQ: HIGH source pulse from the idle-LOW line, then release and
+     * ~600 us low before the first probe (official master raw capture:
+     * 82.1 us pulse, ~543 us low, then the M-sequence). The ENA36IL's
+     * exact wake window is unknown, so the on-wire pulse width is swept
+     * across the establish attempts:
+     *   commanded 67/73/63/77/60 us -> ~82/88/78/92/73 us on the wire
+     * (iol_phy_en(true) adds ~15 us of EN-enable delay to the delay
+     * commanded here). If the device wakes, the establish succeeds and
+     * the working width follows from the attempt count.
      */
+    static const uint8_t pulse_tab[5] = {67u, 73u, 63u, 77u, 60u};
+    static uint32_t wake_n = 0u;
+    uint32_t pulse = pulse_tab[wake_n % 5u];
+    wake_n++;
+
     iol_phy_en(true);                    /* driver on (EN high)              */
     swuart_drive_line_high();            /* 500 mA source pulse LOW -> HIGH  */
-    iol_delay_us(IOL_WAKE_PULSE_US);    /* 85 us commanded, ~86 on the wire */
+    iol_delay_us(pulse);                 /* width + ~15 us on the wire       */
 
     iol_phy_en(false);                   /* release: the line falls back LOW */
     iol_delay_us(IOL_WAKE_SETTLE_US);   /* official: first M-seq ~543 us    */
