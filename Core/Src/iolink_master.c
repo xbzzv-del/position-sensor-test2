@@ -357,6 +357,31 @@ void iolink_master_wake(void)
     iol_delay_us(IOL_WAKE_SETTLE_US); /* T_DMT + settle */
 }
 
+/**
+ * Type_0 read on the page channel (used for the startup probe and the
+ * Direct Parameter Page 1 readout in STARTUP/PREOPERATE).
+ */
+static iol_result_t iol_page_read(uint8_t addr, uint8_t *out)
+{
+    uint8_t tx[2];
+    uint8_t rx[2];
+
+    tx[0] = (uint8_t)(IOL_MC_RW_READ | IOL_MC_CH_PAGE | (addr & IOL_MC_ADDR_MASK));
+    tx[1] = IOL_CKT_TYPE_0;
+    iol_fill_ckt(tx, 2u);
+
+    if (!iol_transact(tx, 2u, rx, 2u))
+    {
+        return IOL_ERR_TIMEOUT;
+    }
+    if (!iol_reply_checksum_ok(rx, 2u))
+    {
+        return IOL_ERR_CHECKSUM;
+    }
+    *out = rx[0];
+    return IOL_OK;
+}
+
 /** Type_0 write on the page channel (MasterCommand, e.g. DeviceOperate 0x99). */
 static iol_result_t iol_page_write(uint8_t addr, uint8_t val)
 {
