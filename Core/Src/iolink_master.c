@@ -78,7 +78,7 @@
                                 /* detectors accept only ~60..100 us  */
                                 /* (TIOL112: tWU1 60us, tWU2 100us)   */
 #define IOL_WAKE_PREBIAS_US 1000u    /* pre-bias C/Q HIGH before the pulse  */
-#define IOL_WAKE_SETTLE_US 2000u   /* T_DMT + settle before first M-seq    */
+#define IOL_WAKE_SETTLE_US  600u   /* official master: first M-seq ~543us */
 #define IOL_BYTE_TIMEOUT_MS 20u    /* per-transaction reply timeout @COM3   */
 #define IOL_SLOW_TIMEOUT_MS 100u   /* reply timeout for COM1 probes        */
 #define IOL_MAX_FRAME      64u     /* max M-sequence size on the wire      */
@@ -471,7 +471,8 @@ static iol_result_t iol_derive_mseq_type(void)
             iol_dev.od_len   = 2u;
             return IOL_OK;
         case 4u: iol_dev.ckt_type = IOL_CKT_TYPE_2; iol_dev.od_len = 1u;  return IOL_OK;
-        case 5u: iol_dev.ckt_type = IOL_CKT_TYPE_2; iol_dev.od_len = 2u;  return IOL_OK;
+        case 5u: /* ENA36IL (DPP1 0x03 = 0x2B): OD(1) + PD-in(12) + CKS    */
+            iol_dev.ckt_type = IOL_CKT_TYPE_2; iol_dev.od_len = 1u;  return IOL_OK;
         case 6u: iol_dev.ckt_type = IOL_CKT_TYPE_2; iol_dev.od_len = 8u;  return IOL_OK;
         case 7u: iol_dev.ckt_type = IOL_CKT_TYPE_2; iol_dev.od_len = 32u; return IOL_OK;
         default:
@@ -625,9 +626,10 @@ iol_result_t iolink_master_establish(iol_device_info_t *info)
 
 iol_result_t iolink_master_cycle(uint8_t *pd_in, uint8_t *cks_flags)
 {
-    uint8_t  tx[2];
+    uint8_t  tx[IOL_MAX_FRAME];
     uint8_t  rx[IOL_MAX_FRAME];
     uint16_t rx_len;
+    uint16_t tx_len;
 
     if (!iol_established)
     {
@@ -636,12 +638,15 @@ iol_result_t iolink_master_cycle(uint8_t *pd_in, uint8_t *cks_flags)
 
     rx_len = (uint16_t)(iol_dev.od_len + iol_dev.pd_in_len + 1u);
 
-    /* Cyclic PD read on the process-data channel */
+    /* Cyclic PD read on the process-data channel. OPERATE M-sequences
+     * always carry the PD-out octets (this device: 1, DPP1 0x06 = 0x08). */
+    tx_len = (uint16_t)(2u + iol_dev.pd_out_len);
     tx[0] = (uint8_t)(IOL_MC_RW_READ | IOL_MC_CH_PROCESS | 0x00u);
     tx[1] = iol_dev.ckt_type;
-    iol_fill_ckt(tx, 2u);
+    memset(&tx[2], 0, iol_dev.pd_out_len); /* zero DataOUT octets */
+    iol_fill_ckt(tx, tx_len);
 
-    if (!iol_transact(tx, 2u, rx, rx_len))
+    if (!iol_transact(tx, tx_len, rx, rx_len))
     {
         return IOL_ERR_TIMEOUT;
     }
@@ -721,12 +726,12 @@ iol_result_t iolink_master_isdu_read(uint16_t index, uint8_t subindex,
 
         tx[0] = (uint8_t)(IOL_MC_CH_ISDU | fc); /* write */
         tx[1] = iol_dev.ckt_type;
-        memset(&tx[2], 0, iol_dev.od_len);      /* zero padding */
-        memcpy(&tx[2], &req[pos], n);
-        iol_fill_ckt(tx, (uint16_t)(2u + iol_dev.od_len));
+        memset(&tx[2], 0, (uint32_t)iol_dev.pd_out_len + iol_dev.od_len);
+        memcpy(&tx[2 + iol_dev.pd_out_len], &req[pos], n);
+        iol_fill_ckt(tx, (uint16_t)(2u + iol_dev.pd_out_len + iol_dev.od_len));
 
-        rlen = (uint16_t)(iol_dev.pd_in_len + 1u); /* reply to a WRITE: [PD]CKS */
-        if (!iol_transact(tx, (uint16_t)(2u + iol_dev.od_len), rx, rlen))
+        rlen = rx_read_len; /* OPERATE reply is always [OD][PD-in][CKS] */
+        if (!iol_transact(tx, (uint16_t)(2u + iol_dev.pd_out_len + iol_dev.od_len), rx, rlen))
         {
             return IOL_ERR_TIMEOUT;
         }
@@ -746,9 +751,10 @@ iol_result_t iolink_master_isdu_read(uint16_t index, uint8_t subindex,
     {
         tx[0] = (uint8_t)(IOL_MC_RW_READ | IOL_MC_CH_ISDU | fc);
         tx[1] = iol_dev.ckt_type;
-        iol_fill_ckt(tx, 2u);
+        memset(&tx[2], 0, iol_dev.pd_out_len);
+        iol_fill_ckt(tx, (uint16_t)(2u + iol_dev.pd_out_len));
 
-        if (!iol_transact(tx, 2u, rx, rx_read_len))
+        if (!iol_transact(tx, (uint16_t)(2u + iol_dev.pd_out_len), rx, rx_read_len))
         {
             return IOL_ERR_TIMEOUT;
         }
@@ -827,8 +833,9 @@ response_complete:
     {
         tx[0] = (uint8_t)(IOL_MC_RW_READ | IOL_MC_CH_ISDU | IOL_FLOWCTRL_IDLE);
         tx[1] = iol_dev.ckt_type;
-        iol_fill_ckt(tx, 2u);
-        (void)iol_transact(tx, 2u, rx, rx_read_len);
+        memset(&tx[2], 0, iol_dev.pd_out_len);
+        iol_fill_ckt(tx, (uint16_t)(2u + iol_dev.pd_out_len));
+        (void)iol_transact(tx, (uint16_t)(2u + iol_dev.pd_out_len), rx, rx_read_len);
     }
 
     /* Decode the response header (Table A.13) */
