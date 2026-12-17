@@ -74,9 +74,10 @@
 #define IOL_PHY_EN_ENABLE_US 10u   /* driver enable delay (datasheet typ 4 us) */
 #define IOL_PHY_EN_DISABLE_US 10u /* driver release delay (datasheet typ 4 us) */
 
-#define IOL_WAKE_PULSE_US   85u     /* WURQ sink pulse width: device wake  */
-                                /* detectors accept only ~60..100 us  */
-                                /* (TIOL112: tWU1 60us, tWU2 100us)   */
+#define IOL_WAKE_PULSE_US   95u     /* WURQ pulse width: spec min is 80us,*/
+                                /* official master sends 81.5us; our */
+                                /* decoded pulse measured 78.8us, so */
+                                /* keep a safe margin below tWU2.    */
 #define IOL_WAKE_PREBIAS_US 1000u    /* pre-bias C/Q HIGH before the pulse  */
 #define IOL_WAKE_SETTLE_US  600u   /* official master: first M-seq ~543us */
 #define IOL_BYTE_TIMEOUT_MS 20u    /* per-transaction reply timeout @COM3   */
