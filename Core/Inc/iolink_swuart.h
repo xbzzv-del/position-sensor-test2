@@ -63,8 +63,11 @@ swuart_result_t swuart_send(const uint8_t *data, uint16_t len);
  */
 swuart_result_t swuart_recv(uint8_t *buf, uint16_t len, uint32_t timeout_ms);
 
-/** Drive the C/Q line LOW (wake-up pulse start). */
+/** Drive the C/Q line LOW (wake-up pulse for a line that idles HIGH). */
 void swuart_drive_line_low(void);
+
+/** Drive the C/Q line HIGH (wake-up pulse for a line that idles LOW). */
+void swuart_drive_line_high(void);
 
 /** Release the C/Q line to the idle HIGH state. */
 void swuart_release_to_idle(void);

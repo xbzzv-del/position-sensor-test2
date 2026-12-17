@@ -64,3 +64,30 @@ harmless, since it runs before `iolink_app_init()`. It can be deleted.
 * **Timing drift at COM3**: this build assumes SystemCoreClock = 96 MHz as
   configured in the IOC; the DWT-based bit time adapts automatically via
   `SystemCoreClock`, but the clock config must not change at runtime.
+
+## Capture analysis (20261217-0003 / 0004)
+
+The 0004 capture (extended UART, NON-inverted) proves the bit-banged port:
+
+* the wake-up pulse is a clean 500 us LOW on C/Q,
+* the startup probe decodes as `A2` with correct EVEN parity (parity check = 1),
+* the 2 ms settle and the 10 ms inter-probe gaps show as BREAK conditions.
+
+The line is LOW during every released-driver window -> the sensor does NOT
+hold C/Q high. IO-Link defines the wake-up as driving the line to the
+opposite of its present state: if the sensor's SIO output idles LOW, the
+master must SOURCE current (pull the line HIGH) instead of sinking. The
+firmware now samples the idle level before each wake-up and generates the
+pulse in the correct direction; the debug console prints
+`C/Q idle level: HIGH/LOW` with every establish failure.
+
+Checklist if it still fails:
+
+1. What does the console print for the idle level?
+   * LOW + no reply after this update -> verify the sensor is actually
+     powered and connected (24 V on L+/L- at the M12, sensor LED on).
+     Scope C/Q with only the sensor powered: a healthy sensor in SIO mode
+     drives the line (high or low), a floating line means no connection.
+   * HIGH + no reply -> the wake pulse was in the right direction; compare
+     against a working io-link-master02-USB capture of the same sensor.
+2. ILIM_ADJ: now 4.7 kOhm to L- (<= 5 kOhm = master mode, 500 mA wake sink).

@@ -124,6 +124,7 @@
 static iol_device_info_t iol_dev;          /* zeroed until established   */
 static bool              iol_established = false;
 static uint32_t          iol_cur_baud = 230400u;
+static bool              iol_cq_idle_high = false; /* idle line level before last WURQ */
 
 /* ------------------------------------------------------------------------ */
 /* Low level helpers                                                        */
@@ -307,19 +308,33 @@ void iolink_master_attach(UART_HandleTypeDef *huart)
 
 void iolink_master_wake(void)
 {
-    iol_phy_en(true); /* C/Q driver on for the wake-up current pulse */
+    /* IO-Link wake-up (spec V1.1.3): the master drives the C/Q line to the
+     * OPPOSITE of its present state with >= 500 mA for >= 80 us. Sample the
+     * idle level first (driver released):
+     *   - line idles HIGH (SIO output high): sink current, pull LOW
+     *   - line idles LOW  (SIO output low / line bias): source current, pull HIGH
+     * The previous builds only pulled LOW, which can never wake a device
+     * whose SIO output idles LOW. */
+    iol_cq_idle_high = swuart_line_level();
 
-    /* Pull the C/Q line LOW through the TIOL112 master-mode current sink
-     * (ILIM_ADJ <= 5 kOhm to L-) for >= 80 us. The software UART drives
-     * the pin in the inverted domain, so "line low" is handled by it. */
-    swuart_drive_line_low();
-    iol_delay_us(IOL_WAKE_LOW_US);
+    iol_phy_en(true); /* driver on for the wake-up current pulse */
 
-    swuart_release_to_idle(); /* line back to idle HIGH */
+    if (iol_cq_idle_high)
+    {
+        swuart_drive_line_low();
+        iol_delay_us(IOL_WAKE_LOW_US);
+        swuart_release_to_idle(); /* line back to idle HIGH */
+    }
+    else
+    {
+        swuart_drive_line_high();
+        iol_delay_us(IOL_WAKE_LOW_US);
+        /* release: the line falls back to the sensor's idle state */
+    }
 
     iol_phy_en(false); /* release the line while the device wakes up */
     iol_delay_us(IOL_WAKE_SETTLE_US); /* T_DMT + settle */
-}
+
 
 /**
  * Type_0 read on the page channel (used for the startup probe and the
@@ -757,6 +772,11 @@ response_complete:
         *inout_len = (uint8_t)payload_len;
     }
     return IOL_OK;
+}
+
+bool iolink_master_cq_idle_high(void)
+{
+    return iol_cq_idle_high;
 }
 
 const iol_device_info_t *iolink_master_info(void)

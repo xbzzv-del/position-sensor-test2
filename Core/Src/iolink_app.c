@@ -142,7 +142,8 @@ void iolink_app_poll(void) {
 			app_last_cycle = 0u;
 			app_last_print = 0u;
 		} else {
-			dbg_print("Establish failed (%d), retrying...\r\n", (int) res);
+			dbg_print("Establish failed (%d), C/Q idle level: %s, retrying...\r\n",
+			(int) res, iolink_master_cq_idle_high() ? "HIGH" : "LOW");
 			app_state = APP_STATE_RETRY;
 			app_state_until = now + APP_RETRY_DELAY_MS;
 		}
