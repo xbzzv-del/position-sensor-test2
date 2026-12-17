@@ -309,6 +309,7 @@ void swuart_drive_line_low(void)
 void swuart_drive_line_high(void)
 {
     sw_line_level(true);
+}
 
 void swuart_release_to_idle(void)
 {
