@@ -335,44 +335,50 @@ void iolink_master_attach(UART_HandleTypeDef *huart)
 void iolink_master_wake(void)
 {
     /*
-     * WURQ (IO-Link V1.1.3): a 500 mA current pulse of ~85 us (inside the
-     * device wake-detector window tWU1..tWU2, TIOL112: 60..100 us typ) in
-     * the direction OPPOSITE to the current line level. The idle level of
-     * this sensor is not known a priori, so the direction alternates
-     * between the three establish attempts:
-     *   even attempt: pre-bias C/Q HIGH with the own driver (like a
-     *     commercial master idling its port), then SINK LOW for 85 us,
-     *   odd attempt: leave the line released (LOW idle), then SOURCE
-     *     HIGH for 85 us (the correct direction for a LOW-idle device).
-     * After the settle delay the released line is sampled: a woken device
-     * holds C/Q HIGH, an unwoken one leaves it LOW (5 mA master sink).
+     * WURQ, replica of the official USB master (capture 20261217-0009):
+     * pre-bias C/Q HIGH with the own driver, sink the line LOW for ~85 us
+     * (official: 81.5 us), then HOLD the line HIGH again through the settle
+     * time (official: high for ~543 us until the first M-sequence).
+     * Holding the high level after the pulse is essential: the device wake
+     * detector requires the anomaly to END inside its recognition window
+     * (TIOL112: tWU1..tWU2 ~60..100 us). Releasing the driver right after
+     * the pulse stretches the low period to 600+ us and the wake-up is
+     * discarded as a transient/fault.
+     * Odd attempts keep the alternative direction (source pulse from the
+     * released low line) as a fallback.
      */
     static uint32_t wake_n = 0u;
     bool sink_pulse = ((wake_n & 1u) == 0u); /* alternate the direction */
     wake_n++;
 
-    iol_phy_en(true);                    /* driver on (EN high)            */
+    iol_phy_en(true);                    /* driver on (EN high)              */
 
     if (sink_pulse)
     {
-        swuart_drive_line_high();          /* high-side: C/Q pulled to L+    */
-        iol_delay_us(IOL_WAKE_PREBIAS_US); /* defined high idle level        */
+        swuart_drive_line_high();          /* high-side: C/Q pulled to L+      */
+        iol_delay_us(IOL_WAKE_PREBIAS_US); /* defined high idle level          */
 
-        swuart_drive_line_low();           /* 500 mA master sink pulse       */
-        iol_delay_us(IOL_WAKE_PULSE_US);   /* 85 us: inside the tWU window   */
+        swuart_drive_line_low();           /* 500 mA master sink pulse         */
+        iol_delay_us(IOL_WAKE_PULSE_US);   /* 85 us: inside the tWU window     */
 
-        swuart_release_to_idle();          /* line back to the high level    */
+        swuart_release_to_idle();          /* line back to the HIGH level      */
+        iol_delay_us(IOL_WAKE_SETTLE_US);  /* HOLD HIGH until the first probe  */
     }
     else
     {
-        swuart_drive_line_high();          /* 500 mA source pulse LOW -> HIGH */
-        iol_delay_us(IOL_WAKE_PULSE_US);   /* 85 us: inside the tWU window    */
-        /* released below: the line falls back to its idle state */
+        swuart_drive_line_high();          /* 500 mA source pulse LOW -> HIGH  */
+        iol_delay_us(IOL_WAKE_PULSE_US);   /* 85 us: inside the tWU window     */
+
+        swuart_release_to_idle();          /* line falls back when released    */
+        iol_phy_en(false);                /* Hi-Z while the device wakes up   */
+        iol_delay_us(IOL_WAKE_SETTLE_US);
+        iol_cq_idle_high = swuart_line_level(); /* a woken device holds C/Q HIGH */
+        return;
     }
 
-    iol_phy_en(false);                   /* Hi-Z while the device wakes up   */
-    iol_delay_us(IOL_WAKE_SETTLE_US);   /* T_DMT + settle */
-    iol_cq_idle_high = swuart_line_level(); /* a woken device holds C/Q HIGH */
+    iol_phy_en(false);                   /* Hi-Z for the probe M-sequences    */
+    iol_delay_us(50u);                   /* let the released line level settle */
+    iol_cq_idle_high = swuart_line_level(); /* diagnostic: device-driven HIGH?  */
 }
 
 /**
