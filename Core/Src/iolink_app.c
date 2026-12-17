@@ -1,4 +1,4 @@
-successfully downloaded text file (SHA: a008200d82e7c5566f00f0f770d5d00436157b82)/**
+/**
  ******************************************************************************
  * @file    iolink_app.c
  * @brief   Application: establish IO-Link communication with the

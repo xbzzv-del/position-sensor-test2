@@ -1,4 +1,4 @@
-successfully downloaded text file (SHA: 4d850e089e6590c294ab38f509ff7c3916832430)/**
+/**
  ******************************************************************************
  * @file    iolink_master.c
  * @brief   Minimal IO-Link v1.1.x wired master data link layer.
