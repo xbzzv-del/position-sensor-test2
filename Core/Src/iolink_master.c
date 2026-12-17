@@ -1,4 +1,4 @@
-/**
+successfully downloaded text file (SHA: 5111fe26746c35627593e205d7c41b9443d0850d)/**
  ******************************************************************************
  * @file    iolink_master.c
  * @brief   Minimal IO-Link v1.1.x wired master data link layer.
@@ -30,6 +30,7 @@
 #include "iolink_master.h"
 #include "iolink_swuart.h"
 #include "main.h" /* PAN_SENSOR_EN label macros (TIOL112 EN on PB14) */
+#include <stdio.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------------ */
@@ -137,6 +138,7 @@ static bool              iol_established = false;
 static uint32_t          iol_cur_baud = 230400u;
 static bool              iol_cq_idle_high = false; /* idle line level before last WURQ */
 static swuart_result_t   iol_last_phy_err = SWUART_OK; /* result of the last M-sequence */
+static swuart_result_t   iol_probe_err[3] = {SWUART_OK, SWUART_OK, SWUART_OK}; /* per-baud probe result */
 
 /* ------------------------------------------------------------------------ */
 /* Low level helpers                                                        */
@@ -333,29 +335,43 @@ void iolink_master_attach(UART_HandleTypeDef *huart)
 void iolink_master_wake(void)
 {
     /*
-     * Canonical WURQ (IO-Link V1.1.3 wake-up request):
-     *  1. pre-bias C/Q to a defined HIGH level with the own driver
-     *     (high-side switch), the way a commercial master idles the port,
-     *  2. pull the line LOW with the 500 mA master sink for a SHORT pulse:
-     *     device wake detectors only recognise current pulses of roughly
-     *     60..100 us (TIOL112: tWU1 60 us typ, tWU2 100 us typ; in Hi-Z
-     *     mode even 75..85 us). The previous 500 us high-going pulse was
-     *     discarded as a transient and never woke the sensor,
-     *  3. release the driver so the device can answer, then settle.
+     * WURQ (IO-Link V1.1.3): a 500 mA current pulse of ~85 us (inside the
+     * device wake-detector window tWU1..tWU2, TIOL112: 60..100 us typ) in
+     * the direction OPPOSITE to the current line level. The idle level of
+     * this sensor is not known a priori, so the direction alternates
+     * between the three establish attempts:
+     *   even attempt: pre-bias C/Q HIGH with the own driver (like a
+     *     commercial master idling its port), then SINK LOW for 85 us,
+     *   odd attempt: leave the line released (LOW idle), then SOURCE
+     *     HIGH for 85 us (the correct direction for a LOW-idle device).
+     * After the settle delay the released line is sampled: a woken device
+     * holds C/Q HIGH, an unwoken one leaves it LOW (5 mA master sink).
      */
-    /* iol_cq_idle_high is sampled below, after the settle delay:
-     * a woken device holds C/Q HIGH; an unwoken one leaves it LOW. */
+    static uint32_t wake_n = 0u;
+    bool sink_pulse = ((wake_n & 1u) == 0u); /* alternate the direction */
+    wake_n++;
 
-    iol_phy_en(true);                  /* driver on (EN high)             */
-    swuart_drive_line_high();          /* high-side: C/Q pulled to L+      */
-    iol_delay_us(IOL_WAKE_PREBIAS_US);  /* defined high idle level         */
+    iol_phy_en(true);                    /* driver on (EN high)            */
 
-    swuart_drive_line_low();           /* 500 mA master sink pulse        */
-    iol_delay_us(IOL_WAKE_PULSE_US);   /* 85 us: inside the tWU window    */
+    if (sink_pulse)
+    {
+        swuart_drive_line_high();          /* high-side: C/Q pulled to L+    */
+        iol_delay_us(IOL_WAKE_PREBIAS_US); /* defined high idle level        */
 
-    swuart_release_to_idle();          /* line back to the high level     */
-    iol_phy_en(false);                 /* Hi-Z while the device wakes up  */
-    iol_delay_us(IOL_WAKE_SETTLE_US); /* T_DMT + settle */
+        swuart_drive_line_low();           /* 500 mA master sink pulse       */
+        iol_delay_us(IOL_WAKE_PULSE_US);   /* 85 us: inside the tWU window   */
+
+        swuart_release_to_idle();          /* line back to the high level    */
+    }
+    else
+    {
+        swuart_drive_line_high();          /* 500 mA source pulse LOW -> HIGH */
+        iol_delay_us(IOL_WAKE_PULSE_US);   /* 85 us: inside the tWU window    */
+        /* released below: the line falls back to its idle state */
+    }
+
+    iol_phy_en(false);                   /* Hi-Z while the device wakes up   */
+    iol_delay_us(IOL_WAKE_SETTLE_US);   /* T_DMT + settle */
     iol_cq_idle_high = swuart_line_level(); /* a woken device holds C/Q HIGH */
 }
 
@@ -463,10 +479,10 @@ static iol_result_t iol_derive_mseq_type(void)
     }
 }
 
-/** Human-readable result of the last M-sequence on the wire (app logging). */
-const char *iolink_master_last_phy_error(void)
+/** Human-readable result of a software-UART transaction. */
+static const char *iol_phy_err_str(swuart_result_t r)
 {
-    switch (iol_last_phy_err)
+    switch (r)
     {
         case SWUART_OK:          return "OK";
         case SWUART_ERR_TIMEOUT: return "TIMEOUT";
@@ -474,6 +490,36 @@ const char *iolink_master_last_phy_error(void)
         case SWUART_ERR_FRAMING: return "FRAMING";
         default:                return "SEND";
     }
+}
+
+/** Human-readable result of the last M-sequence on the wire (app logging). */
+const char *iolink_master_last_phy_error(void)
+{
+    return iol_phy_err_str(iol_last_phy_err);
+}
+
+/** Per-baud results of the probes of the last establish attempt. */
+const char *iolink_master_probe_report(void)
+{
+    static char buf[64];
+    static const char *const name[3] = {"COM3", "COM2", "COM1"};
+    uint32_t n = 0u;
+
+    buf[0] = '\0';
+    for (uint32_t i = 0u; i < 3u; i++)
+    {
+        int w = snprintf(&buf[n], sizeof(buf) - (size_t)n, "%s:%s ",
+                         name[i], iol_phy_err_str(iol_probe_err[i]));
+        if (w > 0)
+        {
+            n += (uint32_t)w;
+            if (n >= sizeof(buf) - 1u)
+            {
+                break;
+            }
+        }
+    }
+    return buf;
 }
 
 iol_result_t iolink_master_establish(iol_device_info_t *info)
@@ -502,6 +548,7 @@ iol_result_t iolink_master_establish(iol_device_info_t *info)
             for (uint32_t probe = 0u; probe < 3u; probe++)
             {
                 res = iol_page_read(IOL_DPP_MINCYCLE, &page[IOL_DPP_MINCYCLE]);
+                iol_probe_err[b] = iol_last_phy_err;
                 if (res == IOL_OK)
                 {
                     com_found = true;

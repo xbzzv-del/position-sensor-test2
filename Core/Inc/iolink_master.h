@@ -1,4 +1,4 @@
-successfully downloaded text file (SHA: a49d7dbfe94441eda204fb8d14b3fa712156ebdf)/**
+successfully downloaded text file (SHA: 01a3f871ff18177018b34cd4fcafce142a549d22)successfully downloaded text file (SHA: a49d7dbfe94441eda204fb8d14b3fa712156ebdf)/**
  ******************************************************************************
  * @file    iolink_master.h
  * @brief   Minimal IO-Link (IEC 61131-9, v1.1.x wired) master data link layer
@@ -121,6 +121,12 @@ iol_result_t iolink_master_isdu_read(uint16_t index, uint8_t subindex,
  * software UART rejected the received frame.
  */
 const char *iolink_master_last_phy_error(void);
+
+/**
+ * Per-baud results of the probe M-sequences of the last establish attempt,
+ * e.g. "COM3:PARITY COM2:TIMEOUT COM1:TIMEOUT" (points to a static buffer).
+ */
+const char *iolink_master_probe_report(void);
 
 bool iolink_master_cq_idle_high(void);
 

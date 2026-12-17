@@ -1,4 +1,4 @@
-/**
+successfully downloaded text file (SHA: 94fb2c080b878dae0ac323dacfcc0a056d34882c)/**
  ******************************************************************************
  * @file    iolink_swuart.c
  * @brief   Bit-banged 11-bit IO-Link UART with TIOL112 inversion handling.
@@ -234,6 +234,20 @@ swuart_result_t swuart_recv(uint8_t *buf, uint16_t len, uint32_t timeout_ms)
     {
         uint8_t  b = 0u;
         uint32_t target;
+
+        /* Wait for the idle HIGH level first: a line stuck LOW must not
+         * fake a start bit (it used to return FRAMING instantly). */
+        while (sw_rx_line_low())
+        {
+            if ((int32_t)(sw_dwt() - deadline) >= 0)
+            {
+                if (prim == 0u)
+                {
+                    __enable_irq();
+                }
+                return SWUART_ERR_TIMEOUT;
+            }
+        }
 
         /* Wait for the start edge: C/Q pulled LOW by the device */
         while (!sw_rx_line_low())

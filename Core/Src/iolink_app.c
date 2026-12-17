@@ -1,4 +1,4 @@
-/**
+successfully downloaded text file (SHA: a48339e914a5bed3671dcc7d16f64cfe8d252764)/**
  ******************************************************************************
  * @file    iolink_app.c
  * @brief   Application: establish IO-Link communication with the
@@ -142,9 +142,9 @@ void iolink_app_poll(void) {
 			app_last_cycle = 0u;
 			app_last_print = 0u;
 		} else {
-			dbg_print("Establish failed (%d), C/Q after WURQ: %s, last probe: %s, retrying...\r\n",
+			dbg_print("Establish failed (%d), C/Q after WURQ: %s, probes: %s, retrying...\r\n",
 			(int) res, iolink_master_cq_idle_high() ? "HIGH" : "LOW",
-				iolink_master_last_phy_error());
+				iolink_master_probe_report());
 			app_state = APP_STATE_RETRY;
 			app_state_until = now + APP_RETRY_DELAY_MS;
 		}
