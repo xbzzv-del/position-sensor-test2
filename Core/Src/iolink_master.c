@@ -1,4 +1,4 @@
-/**
+successfully downloaded text file (SHA: 4d850e089e6590c294ab38f509ff7c3916832430)/**
  ******************************************************************************
  * @file    iolink_master.c
  * @brief   Minimal IO-Link v1.1.x wired master data link layer.
@@ -136,6 +136,7 @@ static iol_device_info_t iol_dev;          /* zeroed until established   */
 static bool              iol_established = false;
 static uint32_t          iol_cur_baud = 230400u;
 static bool              iol_cq_idle_high = false; /* idle line level before last WURQ */
+static swuart_result_t   iol_last_phy_err = SWUART_OK; /* result of the last M-sequence */
 
 /* ------------------------------------------------------------------------ */
 /* Low level helpers                                                        */
@@ -243,10 +244,14 @@ static uint32_t iol_reply_timeout_ms(void)
 static bool iol_transact(const uint8_t *tx, uint16_t tx_len,
                          uint8_t *rx, uint16_t rx_len)
 {
+    iol_last_phy_err = SWUART_OK;
+
     iol_phy_en(true); /* driver on for the master message */
 
-    if (swuart_send(tx, tx_len) != SWUART_OK)
+    swuart_result_t sres = swuart_send(tx, tx_len);
+    if (sres != SWUART_OK)
     {
+        iol_last_phy_err = sres;
         iol_phy_en(false);
         return false;
     }
@@ -258,7 +263,9 @@ static bool iol_transact(const uint8_t *tx, uint16_t tx_len,
         return true;
     }
 
-    return swuart_recv(rx, rx_len, iol_reply_timeout_ms()) == SWUART_OK;
+    sres = swuart_recv(rx, rx_len, iol_reply_timeout_ms());
+    iol_last_phy_err = sres; /* OK / TIMEOUT / PARITY / FRAMING */
+    return sres == SWUART_OK;
 }
 
 /**
@@ -336,7 +343,8 @@ void iolink_master_wake(void)
      *     discarded as a transient and never woke the sensor,
      *  3. release the driver so the device can answer, then settle.
      */
-    iol_cq_idle_high = true; /* the line is biased high by the own driver */
+    /* iol_cq_idle_high is sampled below, after the settle delay:
+     * a woken device holds C/Q HIGH; an unwoken one leaves it LOW. */
 
     iol_phy_en(true);                  /* driver on (EN high)             */
     swuart_drive_line_high();          /* high-side: C/Q pulled to L+      */
@@ -348,6 +356,7 @@ void iolink_master_wake(void)
     swuart_release_to_idle();          /* line back to the high level     */
     iol_phy_en(false);                 /* Hi-Z while the device wakes up  */
     iol_delay_us(IOL_WAKE_SETTLE_US); /* T_DMT + settle */
+    iol_cq_idle_high = swuart_line_level(); /* a woken device holds C/Q HIGH */
 }
 
 /**
@@ -451,6 +460,19 @@ static iol_result_t iol_derive_mseq_type(void)
         case 7u: iol_dev.ckt_type = IOL_CKT_TYPE_2; iol_dev.od_len = 32u; return IOL_OK;
         default:
             return IOL_ERR_UNSUPPORTED;
+    }
+}
+
+/** Human-readable result of the last M-sequence on the wire (app logging). */
+const char *iolink_master_last_phy_error(void)
+{
+    switch (iol_last_phy_err)
+    {
+        case SWUART_OK:          return "OK";
+        case SWUART_ERR_TIMEOUT: return "TIMEOUT";
+        case SWUART_ERR_PARITY:  return "PARITY";
+        case SWUART_ERR_FRAMING: return "FRAMING";
+        default:                return "SEND";
     }
 }
 
