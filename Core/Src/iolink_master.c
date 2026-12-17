@@ -3,6 +3,12 @@
  * @file    iolink_master.c
  * @brief   Minimal IO-Link v1.1.x wired master data link layer.
  *
+ *          PoC BIT-BANGED VERSION: the USART2 hardware is replaced by the
+ *          software UART in iolink_swuart.c, which compensates the
+ *          level-inverted digital interface of the TIOL112 (datasheet
+ *          Tables 8-2 / 8-3) in firmware. No hardware inverter gates are
+ *          needed for this build.
+ *
  *          Implements exactly what is needed to talk to an IO-Link v1.1
  *          sensor (P+F ENA36IL-R***-IO-Link):
  *            - wake-up request (WURQ) via the TIOL112 master-mode line driver
@@ -10,9 +16,6 @@
  *            - MasterCommand = DeviceOperate
  *            - cyclic process-data exchange (Type 0/1/2 M-sequences)
  *            - segmented ISDU read (e.g. SerialNumber, index 0x0015)
- *
- *          Everything is implemented as short blocking transactions on the
- *          attached UART; no interrupts or DMA are required.
  *
  *          Frame format (IO-Link spec V1.1.3, Annex A):
  *            Master:  MC | CKT | DataOUT...          (checksum in CKT)
@@ -25,6 +28,7 @@
  ******************************************************************************
  */
 #include "iolink_master.h"
+#include "iolink_swuart.h"
 #include <string.h>
 
 /* ------------------------------------------------------------------------ */
@@ -32,23 +36,20 @@
 /* ------------------------------------------------------------------------ */
 #define IOL_TX_GPIO_PORT   GPIOA
 #define IOL_TX_PIN        GPIO_PIN_2
-#define IOL_TX_AF         GPIO_AF7_USART2
+#define IOL_RX_GPIO_PORT   GPIOA
+#define IOL_RX_PIN        GPIO_PIN_3
+
+/* 1 = TIOL112 wired directly to the STM32 (interface is level-inverted).
+ * 0 = hardware inverter gates were added between USART2 and the TIOL112. */
+#define IOL_PHY_INVERTED  1
 
 /* --- TIOL112 EN control ---------------------------------------------------
- * IMPORTANT: the TIOL112 digital interface is LEVEL-INVERTED (datasheet
- * Tables 8-2 / 8-3): TX low -> CQ high, TX high -> CQ low, and CQ high ->
- * RX low. The STM32F4 USART cannot invert TX/RX polarity (no TXINV/RXINV
- * bits), so two hardware inverter gates (e.g. 74LVC1G14) are REQUIRED:
- * one between USART2_TX and the TIOL112 TX pin, one between the TIOL112
- * RX pin and USART2_RX. Without them the C/Q line idles LOW and all frames
- * are inverted -> no IO-Link device will ever answer (exactly the
- * "sensor not detected" symptom seen on this board).
- *
- * The EN pin must be driven by the MCU (never leave it floating, it has a
- * weak internal pull-down): EN high enables the C/Q driver (transmit /
- * wake-up pulse), EN low puts the driver in Hi-Z so the device can drive
- * the line during its reply. Rewire EN from its current pull-up to a free
- * GPIO, set IOL_PHY_EN_CONTROLLED to 1 and adjust port/pin below.
+ * EN high enables the C/Q driver (transmit / wake-up pulse), EN low puts it
+ * in Hi-Z so the device can drive the line during its reply. EN has a weak
+ * internal pull-down: never leave it floating.
+ * With EN hard-tied high (current board) reception relies on the device
+ * overdriving the master's current-limited driver - IO-Link permits this,
+ * but the clean setup is EN on a GPIO (set IOL_PHY_EN_CONTROLLED to 1).
  */
 #define IOL_PHY_EN_CONTROLLED 0    /* 1 = EN wired to the GPIO below        */
 #define IOL_PHY_EN_GPIO_PORT  GPIOB
@@ -112,9 +113,9 @@
 /* ------------------------------------------------------------------------ */
 /* Module state                                                              */
 /* ------------------------------------------------------------------------ */
-static UART_HandleTypeDef *iol_uart = NULL;
-static iol_device_info_t   iol_dev;          /* zeroed until established   */
-static bool                 iol_established = false;
+static iol_device_info_t iol_dev;          /* zeroed until established   */
+static bool              iol_established = false;
+static uint32_t          iol_cur_baud = 230400u;
 
 /* ------------------------------------------------------------------------ */
 /* Low level helpers                                                        */
@@ -129,14 +130,6 @@ static void iol_delay_us(uint32_t us)
     {
         /* busy wait */
     }
-}
-
-/** Enable the DWT cycle counter (call once at startup). */
-static void iol_dwt_init(void)
-{
-    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-    DWT->CYCCNT = 0u;
-    DWT->CTRL  |= DWT_CTRL_CYCCNTENA_Msk;
 }
 
 /**
@@ -197,45 +190,25 @@ static uint8_t iol_checksum6(const uint8_t *octets, uint32_t len)
                      (b1 ^ b0));
 }
 
-/** Discard everything the UART may still hold, clear error flags. */
-static void iol_flush_rx(void)
-{
-    __HAL_UART_CLEAR_OREFLAG(iol_uart);
-    __HAL_UART_CLEAR_NEFLAG(iol_uart);
-    __HAL_UART_CLEAR_FEFLAG(iol_uart);
-    while (__HAL_UART_GET_FLAG(iol_uart, UART_FLAG_RXNE) != RESET)
-    {
-        (void)iol_uart->Instance->DR;
-    }
-}
-
-/** Switch the COM rate of the attached UART. */
+/** Switch the COM rate of the software UART. */
 static iol_result_t iol_set_baud(uint32_t baud)
 {
-    if (HAL_UART_DeInit(iol_uart) != HAL_OK)
-    {
-        return IOL_ERR_HW;
-    }
-    iol_uart->Init.BaudRate = baud;
-    if (HAL_UART_Init(iol_uart) != HAL_OK)
-    {
-        return IOL_ERR_HW;
-    }
-    iol_flush_rx();
+    swuart_set_baud(baud);
+    iol_cur_baud = baud;
     return IOL_OK;
 }
 
 /** Decide the reply timeout depending on the active baud rate. */
 static uint32_t iol_reply_timeout_ms(void)
 {
-    return (iol_uart->Init.BaudRate <= 9600u) ? IOL_SLOW_TIMEOUT_MS
-                                              : IOL_BYTE_TIMEOUT_MS;
+    return (iol_cur_baud <= 9600u) ? IOL_SLOW_TIMEOUT_MS
+                                   : IOL_BYTE_TIMEOUT_MS;
 }
 
 /**
  * Blocking M-sequence transaction:
  *   1. enable the C/Q driver (EN high)
- *   2. transmit the master frame (HAL_UART_Transmit returns at TC)
+ *   2. transmit the master frame (gapless, interrupts disabled)
  *   3. release the driver (EN low) so the device can reply
  *   4. receive the expected number of reply octets
  * Reply checksum is NOT verified here.
@@ -244,11 +217,9 @@ static uint32_t iol_reply_timeout_ms(void)
 static bool iol_transact(const uint8_t *tx, uint16_t tx_len,
                          uint8_t *rx, uint16_t rx_len)
 {
-    iol_flush_rx();
-
     iol_phy_en(true); /* driver on for the master message */
 
-    if (HAL_UART_Transmit(iol_uart, (uint8_t *)tx, tx_len, 100u) != HAL_OK)
+    if (swuart_send(tx, tx_len) != SWUART_OK)
     {
         iol_phy_en(false);
         return false;
@@ -261,7 +232,7 @@ static bool iol_transact(const uint8_t *tx, uint16_t tx_len,
         return true;
     }
 
-    return HAL_UART_Receive(iol_uart, rx, rx_len, iol_reply_timeout_ms()) == HAL_OK;
+    return swuart_recv(rx, rx_len, iol_reply_timeout_ms()) == SWUART_OK;
 }
 
 /**
@@ -317,46 +288,27 @@ static void iol_fill_ckt(uint8_t *tx, uint16_t tx_len)
 
 void iolink_master_attach(UART_HandleTypeDef *huart)
 {
-    iol_uart = huart;
-    iol_dwt_init();
+    (void)huart; /* the bit-banged PoC uses the fixed PA2/PA3 pins below */
+
+    swuart_init(IOL_TX_GPIO_PORT, IOL_TX_PIN,
+                IOL_RX_GPIO_PORT, IOL_RX_PIN,
+                (IOL_PHY_INVERTED != 0), 230400u);
     iol_phy_en_init();
     iol_phy_en(false);
-    iol_flush_rx();
 }
 
 void iolink_master_wake(void)
 {
-    GPIO_InitTypeDef gpio = {0};
-
-    if (iol_uart == NULL)
-    {
-        return;
-    }
-
     iol_phy_en(true); /* C/Q driver on for the wake-up current pulse */
 
-    /* Drive the C/Q line low through the TIOL112 (master mode current sink,
-     * ILIM_ADJ <= 5 kOhm to L-): pull the transceiver TXD (= USART2 TX pin,
-     * inverted by the external inverter gate) low for >= 80 us. */
-    gpio.Pin   = IOL_TX_PIN;
-    gpio.Mode  = GPIO_MODE_OUTPUT_PP;
-    gpio.Pull  = GPIO_NOPULL;
-    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
-    HAL_GPIO_Init(IOL_TX_GPIO_PORT, &gpio);
-    HAL_GPIO_WritePin(IOL_TX_GPIO_PORT, IOL_TX_PIN, GPIO_PIN_RESET);
+    /* Pull the C/Q line LOW through the TIOL112 master-mode current sink
+     * (ILIM_ADJ <= 5 kOhm to L-) for >= 80 us. The software UART drives
+     * the pin in the inverted domain, so "line low" is handled by it. */
+    swuart_drive_line_low();
+    iol_delay_us(IOL_WAKE_LOW_US);
 
-    iol_delay_us(IOL_WAKE_LOW_US); /* >= 80 us wake-up current pulse */
+    swuart_release_to_idle(); /* line back to idle HIGH */
 
-    HAL_GPIO_WritePin(IOL_TX_GPIO_PORT, IOL_TX_PIN, GPIO_PIN_SET);
-
-    /* Back to UART alternate function */
-    gpio.Mode       = GPIO_MODE_AF_PP;
-    gpio.Pull        = GPIO_PULLUP;
-    gpio.Speed       = GPIO_SPEED_FREQ_VERY_HIGH;
-    gpio.Alternate   = IOL_TX_AF;
-    HAL_GPIO_Init(IOL_TX_GPIO_PORT, &gpio);
-
-    iol_flush_rx();
     iol_phy_en(false); /* release the line while the device wakes up */
     iol_delay_us(IOL_WAKE_SETTLE_US); /* T_DMT + settle */
 }
@@ -472,11 +424,6 @@ iol_result_t iolink_master_establish(iol_device_info_t *info)
     bool     com_found = false;
     uint32_t baud = 0u;
     iol_result_t res;
-
-    if (iol_uart == NULL)
-    {
-        return IOL_ERR_HW;
-    }
 
     iol_established = false;
 
