@@ -135,7 +135,7 @@ int main(void) {
 	/* Enable the sensor / transceiver supply (PB14, PAN_SENSOR_EN). Remove or
 	 * invert if your hardware wires this differently. */
 #ifdef PAN_SENSOR_EN_GPIO_Port
-	HAL_GPIO_WritePin(PAN_SENSOR_EN_GPIO_Port, PAN_SENSOR_EN_Pin, GPIO_PIN_SET);
+	//HAL_GPIO_WritePin(PAN_SENSOR_EN_GPIO_Port, PAN_SENSOR_EN_Pin, GPIO_PIN_SET);
 #endif
 
 	/* IO-Link master on USART2, debug output on UART4 */
