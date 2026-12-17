@@ -62,6 +62,14 @@
 #define IOL_PHY_EN_GPIO_PORT  GPIOB      /* PAN_SENSOR_EN = PB14 */
 #define IOL_PHY_EN_PIN       GPIO_PIN_14
 #endif
+/* 0 = toggle EN per TX/RX phase (spec-correct master behaviour).
+ * 1 = hold PAN_SENSOR_EN (PB14) permanently HIGH. Set this if PB14 also
+ *     gates the 24 V supply of the sensor port: toggling it would cut the
+ *     sensor's power during every receive window. In this mode the wake-up
+ *     direction alternates between attempts, because the idle level cannot
+ *     be measured with the own driver enabled. */
+#define IOL_PHY_EN_ALWAYS_HIGH 0
+
 #define IOL_PHY_EN_ENABLE_US 10u   /* driver enable delay (datasheet typ 4 us) */
 #define IOL_PHY_EN_DISABLE_US 10u /* driver release delay (datasheet typ 4 us) */
 
@@ -148,7 +156,9 @@ static void iol_delay_us(uint32_t us)
  */
 static void iol_phy_en(bool on)
 {
-#if IOL_PHY_EN_CONTROLLED
+#if IOL_PHY_EN_ALWAYS_HIGH
+    (void)on; /* EN held permanently high (IOL_PHY_EN_ALWAYS_HIGH = 1) */
+#elif IOL_PHY_EN_CONTROLLED
     HAL_GPIO_WritePin(IOL_PHY_EN_GPIO_PORT, IOL_PHY_EN_PIN,
                       on ? GPIO_PIN_SET : GPIO_PIN_RESET);
     iol_delay_us(on ? IOL_PHY_EN_ENABLE_US : IOL_PHY_EN_DISABLE_US);
@@ -157,17 +167,21 @@ static void iol_phy_en(bool on)
 #endif
 }
 
-/** Configure the EN GPIO as push-pull output, initially released (low). */
+/** Configure the EN GPIO as push-pull output. */
 static void iol_phy_en_init(void)
 {
-#if IOL_PHY_EN_CONTROLLED
+#if IOL_PHY_EN_CONTROLLED || IOL_PHY_EN_ALWAYS_HIGH
     GPIO_InitTypeDef gpio = {0};
 
     gpio.Pin   = IOL_PHY_EN_PIN;
     gpio.Mode  = GPIO_MODE_OUTPUT_PP;
     gpio.Pull  = GPIO_NOPULL;
     gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+#if IOL_PHY_EN_ALWAYS_HIGH
+    HAL_GPIO_WritePin(IOL_PHY_EN_GPIO_PORT, IOL_PHY_EN_PIN, GPIO_PIN_SET);
+#else
     HAL_GPIO_WritePin(IOL_PHY_EN_GPIO_PORT, IOL_PHY_EN_PIN, GPIO_PIN_RESET);
+#endif
     HAL_GPIO_Init(IOL_PHY_EN_GPIO_PORT, &gpio);
 #endif
 }
@@ -308,14 +322,21 @@ void iolink_master_attach(UART_HandleTypeDef *huart)
 
 void iolink_master_wake(void)
 {
-    /* IO-Link wake-up (spec V1.1.3): the master drives the C/Q line to the
-     * OPPOSITE of its present state with >= 500 mA for >= 80 us. Sample the
-     * idle level first (driver released):
+#if IOL_PHY_EN_ALWAYS_HIGH
+    /* EN is permanently enabled: the idle level cannot be measured with the
+     * own driver on, so alternate the wake-up direction between attempts.
+     * The IO-Link wake-up drives the C/Q line to the OPPOSITE of its
+     * present state with >= 500 mA for >= 80 us. */
+    static uint32_t wake_n = 0u;
+
+    wake_n++;
+    iol_cq_idle_high = ((wake_n & 1u) != 0u);
+#else
+    /* Sample the idle level with the driver released:
      *   - line idles HIGH (SIO output high): sink current, pull LOW
-     *   - line idles LOW  (SIO output low / line bias): source current, pull HIGH
-     * The previous builds only pulled LOW, which can never wake a device
-     * whose SIO output idles LOW. */
+     *   - line idles LOW  (SIO output low / line bias): source, pull HIGH */
     iol_cq_idle_high = swuart_line_level();
+#endif
 
     iol_phy_en(true); /* driver on for the wake-up current pulse */
 
@@ -334,31 +355,6 @@ void iolink_master_wake(void)
 
     iol_phy_en(false); /* release the line while the device wakes up */
     iol_delay_us(IOL_WAKE_SETTLE_US); /* T_DMT + settle */
-
-
-/**
- * Type_0 read on the page channel (used for the startup probe and the
- * Direct Parameter Page 1 readout in STARTUP/PREOPERATE).
- */
-static iol_result_t iol_page_read(uint8_t addr, uint8_t *out)
-{
-    uint8_t tx[2];
-    uint8_t rx[2];
-
-    tx[0] = (uint8_t)(IOL_MC_RW_READ | IOL_MC_CH_PAGE | (addr & IOL_MC_ADDR_MASK));
-    tx[1] = IOL_CKT_TYPE_0;
-    iol_fill_ckt(tx, 2u);
-
-    if (!iol_transact(tx, 2u, rx, 2u))
-    {
-        return IOL_ERR_TIMEOUT;
-    }
-    if (!iol_reply_checksum_ok(rx, 2u))
-    {
-        return IOL_ERR_CHECKSUM;
-    }
-    *out = rx[0];
-    return IOL_OK;
 }
 
 /** Type_0 write on the page channel (MasterCommand, e.g. DeviceOperate 0x99). */
