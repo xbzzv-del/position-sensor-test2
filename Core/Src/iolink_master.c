@@ -1,4 +1,4 @@
-/**
+successfully downloaded text file (SHA: 26bba9a7d40a8fb8953231e1413d4fbd927fe08c)/**
  ******************************************************************************
  * @file    iolink_master.c
  * @brief   Minimal IO-Link v1.1.x wired master data link layer.
@@ -73,7 +73,10 @@
 #define IOL_PHY_EN_ENABLE_US 10u   /* driver enable delay (datasheet typ 4 us) */
 #define IOL_PHY_EN_DISABLE_US 10u /* driver release delay (datasheet typ 4 us) */
 
-#define IOL_WAKE_LOW_US   500u     /* WURQ low time, spec min is 80 us      */
+#define IOL_WAKE_PULSE_US   85u     /* WURQ sink pulse width: device wake  */
+                                /* detectors accept only ~60..100 us  */
+                                /* (TIOL112: tWU1 60us, tWU2 100us)   */
+#define IOL_WAKE_PREBIAS_US 1000u    /* pre-bias C/Q HIGH before the pulse  */
 #define IOL_WAKE_SETTLE_US 2000u   /* T_DMT + settle before first M-seq    */
 #define IOL_BYTE_TIMEOUT_MS 20u    /* per-transaction reply timeout @COM3   */
 #define IOL_SLOW_TIMEOUT_MS 100u   /* reply timeout for COM1 probes        */
@@ -322,38 +325,28 @@ void iolink_master_attach(UART_HandleTypeDef *huart)
 
 void iolink_master_wake(void)
 {
-#if IOL_PHY_EN_ALWAYS_HIGH
-    /* EN is permanently enabled: the idle level cannot be measured with the
-     * own driver on, so alternate the wake-up direction between attempts.
-     * The IO-Link wake-up drives the C/Q line to the OPPOSITE of its
-     * present state with >= 500 mA for >= 80 us. */
-    static uint32_t wake_n = 0u;
+    /*
+     * Canonical WURQ (IO-Link V1.1.3 wake-up request):
+     *  1. pre-bias C/Q to a defined HIGH level with the own driver
+     *     (high-side switch), the way a commercial master idles the port,
+     *  2. pull the line LOW with the 500 mA master sink for a SHORT pulse:
+     *     device wake detectors only recognise current pulses of roughly
+     *     60..100 us (TIOL112: tWU1 60 us typ, tWU2 100 us typ; in Hi-Z
+     *     mode even 75..85 us). The previous 500 us high-going pulse was
+     *     discarded as a transient and never woke the sensor,
+     *  3. release the driver so the device can answer, then settle.
+     */
+    iol_cq_idle_high = true; /* the line is biased high by the own driver */
 
-    wake_n++;
-    iol_cq_idle_high = ((wake_n & 1u) != 0u);
-#else
-    /* Sample the idle level with the driver released:
-     *   - line idles HIGH (SIO output high): sink current, pull LOW
-     *   - line idles LOW  (SIO output low / line bias): source, pull HIGH */
-    iol_cq_idle_high = swuart_line_level();
-#endif
+    iol_phy_en(true);                  /* driver on (EN high)             */
+    swuart_drive_line_high();          /* high-side: C/Q pulled to L+      */
+    iol_delay_us(IOL_WAKE_PREBIAS_US);  /* defined high idle level         */
 
-    iol_phy_en(true); /* driver on for the wake-up current pulse */
+    swuart_drive_line_low();           /* 500 mA master sink pulse        */
+    iol_delay_us(IOL_WAKE_PULSE_US);   /* 85 us: inside the tWU window    */
 
-    if (iol_cq_idle_high)
-    {
-        swuart_drive_line_low();
-        iol_delay_us(IOL_WAKE_LOW_US);
-        swuart_release_to_idle(); /* line back to idle HIGH */
-    }
-    else
-    {
-        swuart_drive_line_high();
-        iol_delay_us(IOL_WAKE_LOW_US);
-        /* release: the line falls back to the sensor's idle state */
-    }
-
-    iol_phy_en(false); /* release the line while the device wakes up */
+    swuart_release_to_idle();          /* line back to the high level     */
+    iol_phy_en(false);                 /* Hi-Z while the device wakes up  */
     iol_delay_us(IOL_WAKE_SETTLE_US); /* T_DMT + settle */
 }
 
