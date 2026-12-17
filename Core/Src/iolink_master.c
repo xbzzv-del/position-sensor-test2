@@ -1,3 +1,4 @@
+/**
  ******************************************************************************
  * @file    iolink_master.c
  * @brief   Minimal IO-Link v1.1.x wired master data link layer.

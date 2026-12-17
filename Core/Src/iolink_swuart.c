@@ -1,3 +1,4 @@
+/**
  ******************************************************************************
  * @file    iolink_swuart.c
  * @brief   Bit-banged 11-bit IO-Link UART with TIOL112 inversion handling.
