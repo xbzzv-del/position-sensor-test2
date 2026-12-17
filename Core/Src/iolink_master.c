@@ -74,12 +74,10 @@
 #define IOL_PHY_EN_ENABLE_US 10u   /* driver enable delay (datasheet typ 4 us) */
 #define IOL_PHY_EN_DISABLE_US 10u /* driver release delay (datasheet typ 4 us) */
 
-#define IOL_WAKE_PULSE_US   95u     /* WURQ pulse width: spec min is 80us,*/
-                                /* official master sends 81.5us; our */
-                                /* decoded pulse measured 78.8us, so */
-                                /* keep a safe margin below tWU2.    */
-#define IOL_WAKE_PREBIAS_US 1000u    /* pre-bias C/Q HIGH before the pulse  */
-#define IOL_WAKE_SETTLE_US  600u   /* official master: first M-seq ~543us */
+#define IOL_WAKE_PULSE_US   85u     /* WURQ pulse width. Raw capture of   */
+                                /* the official master shows an ~82 us */
+                                /* HIGH pulse from the idle-LOW line. */
+#define IOL_WAKE_SETTLE_US  600u   /* official: first M-seq ~543 us later */
 #define IOL_BYTE_TIMEOUT_MS 3u    /* per-transaction reply timeout @COM3   */
 #define IOL_SLOW_TIMEOUT_MS 10u   /* reply timeout for COM1 probes        */
 #define IOL_MAX_FRAME      64u     /* max M-sequence size on the wire      */
@@ -337,28 +335,23 @@ void iolink_master_attach(UART_HandleTypeDef *huart)
 void iolink_master_wake(void)
 {
     /*
-     * Canonical WURQ, replica of the official USB master (capture 0009):
-     * pre-bias C/Q HIGH with the own driver, sink the line LOW for ~95 us
-     * (official: 81.5 us), then HOLD the line HIGH through the settle
-     * until the first probe M-sequence (official: high ~543 us). The
-     * device wake detector requires the anomaly to END inside its
-     * recognition window (TIOL112: tWU1..tWU2 ~60..100 us), so the
-     * driver must not be released right after the pulse.
+     * WURQ, exact replica of the official USB master (raw capture
+     * 20261217-0003_01): the released C/Q line idles LOW; the master
+     * drives the line HIGH for ~82 us (500 mA source pulse), then
+     * releases it (the line falls back to LOW) and sends the first
+     * probe M-sequence ~543 us later. No pre-bias, no line-holding
+     * after the pulse.
+     * NOTE: the line also idles LOW once the device is woken (the
+     * device only drives C/Q during its replies), so the sampled
+     * level is a sanity value, not a wake success indicator.
      */
-    iol_phy_en(true);                      /* driver on (EN high)              */
+    iol_phy_en(true);                    /* driver on (EN high)              */
+    swuart_drive_line_high();            /* 500 mA source pulse LOW -> HIGH  */
+    iol_delay_us(IOL_WAKE_PULSE_US);    /* 85 us commanded, ~86 on the wire */
 
-    swuart_drive_line_high();              /* high-side: C/Q pulled to L+      */
-    iol_delay_us(IOL_WAKE_PREBIAS_US);     /* defined high idle level          */
-
-    swuart_drive_line_low();               /* 500 mA master sink pulse         */
-    iol_delay_us(IOL_WAKE_PULSE_US);       /* 95 us: spec min 80us, < tWU2     */
-
-    swuart_release_to_idle();              /* line back to the HIGH level      */
-    iol_delay_us(IOL_WAKE_SETTLE_US);      /* HOLD HIGH until the first probe  */
-
-    iol_phy_en(false);                     /* Hi-Z for the probe M-sequences   */
-    iol_delay_us(50u);                     /* let the released level settle    */
-    iol_cq_idle_high = swuart_line_level(); /* diagnostic: device-driven HIGH? */
+    iol_phy_en(false);                   /* release: the line falls back LOW */
+    iol_delay_us(IOL_WAKE_SETTLE_US);   /* official: first M-seq ~543 us    */
+    iol_cq_idle_high = swuart_line_level(); /* diagnostic line sample        */
 }
 
 
