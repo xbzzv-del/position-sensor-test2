@@ -80,8 +80,8 @@
                                 /* keep a safe margin below tWU2.    */
 #define IOL_WAKE_PREBIAS_US 1000u    /* pre-bias C/Q HIGH before the pulse  */
 #define IOL_WAKE_SETTLE_US  600u   /* official master: first M-seq ~543us */
-#define IOL_BYTE_TIMEOUT_MS 20u    /* per-transaction reply timeout @COM3   */
-#define IOL_SLOW_TIMEOUT_MS 100u   /* reply timeout for COM1 probes        */
+#define IOL_BYTE_TIMEOUT_MS 3u    /* per-transaction reply timeout @COM3   */
+#define IOL_SLOW_TIMEOUT_MS 10u   /* reply timeout for COM1 probes        */
 #define IOL_MAX_FRAME      64u     /* max M-sequence size on the wire      */
 #define IOL_ISDU_MAX_RESP  64u
 #define IOL_ISDU_MAX_POLL  32u     /* max response-poll M-sequences       */
@@ -337,50 +337,28 @@ void iolink_master_attach(UART_HandleTypeDef *huart)
 void iolink_master_wake(void)
 {
     /*
-     * WURQ, replica of the official USB master (capture 20261217-0009):
-     * pre-bias C/Q HIGH with the own driver, sink the line LOW for ~85 us
-     * (official: 81.5 us), then HOLD the line HIGH again through the settle
-     * time (official: high for ~543 us until the first M-sequence).
-     * Holding the high level after the pulse is essential: the device wake
-     * detector requires the anomaly to END inside its recognition window
-     * (TIOL112: tWU1..tWU2 ~60..100 us). Releasing the driver right after
-     * the pulse stretches the low period to 600+ us and the wake-up is
-     * discarded as a transient/fault.
-     * Odd attempts keep the alternative direction (source pulse from the
-     * released low line) as a fallback.
+     * Canonical WURQ, replica of the official USB master (capture 0009):
+     * pre-bias C/Q HIGH with the own driver, sink the line LOW for ~95 us
+     * (official: 81.5 us), then HOLD the line HIGH through the settle
+     * until the first probe M-sequence (official: high ~543 us). The
+     * device wake detector requires the anomaly to END inside its
+     * recognition window (TIOL112: tWU1..tWU2 ~60..100 us), so the
+     * driver must not be released right after the pulse.
      */
-    static uint32_t wake_n = 0u;
-    bool sink_pulse = ((wake_n & 1u) == 0u); /* alternate the direction */
-    wake_n++;
+    iol_phy_en(true);                      /* driver on (EN high)              */
 
-    iol_phy_en(true);                    /* driver on (EN high)              */
+    swuart_drive_line_high();              /* high-side: C/Q pulled to L+      */
+    iol_delay_us(IOL_WAKE_PREBIAS_US);     /* defined high idle level          */
 
-    if (sink_pulse)
-    {
-        swuart_drive_line_high();          /* high-side: C/Q pulled to L+      */
-        iol_delay_us(IOL_WAKE_PREBIAS_US); /* defined high idle level          */
+    swuart_drive_line_low();               /* 500 mA master sink pulse         */
+    iol_delay_us(IOL_WAKE_PULSE_US);       /* 95 us: spec min 80us, < tWU2     */
 
-        swuart_drive_line_low();           /* 500 mA master sink pulse         */
-        iol_delay_us(IOL_WAKE_PULSE_US);   /* 85 us: inside the tWU window     */
+    swuart_release_to_idle();              /* line back to the HIGH level      */
+    iol_delay_us(IOL_WAKE_SETTLE_US);      /* HOLD HIGH until the first probe  */
 
-        swuart_release_to_idle();          /* line back to the HIGH level      */
-        iol_delay_us(IOL_WAKE_SETTLE_US);  /* HOLD HIGH until the first probe  */
-    }
-    else
-    {
-        swuart_drive_line_high();          /* 500 mA source pulse LOW -> HIGH  */
-        iol_delay_us(IOL_WAKE_PULSE_US);   /* 85 us: inside the tWU window     */
-
-        swuart_release_to_idle();          /* line falls back when released    */
-        iol_phy_en(false);                /* Hi-Z while the device wakes up   */
-        iol_delay_us(IOL_WAKE_SETTLE_US);
-        iol_cq_idle_high = swuart_line_level(); /* a woken device holds C/Q HIGH */
-        return;
-    }
-
-    iol_phy_en(false);                   /* Hi-Z for the probe M-sequences    */
-    iol_delay_us(50u);                   /* let the released line level settle */
-    iol_cq_idle_high = swuart_line_level(); /* diagnostic: device-driven HIGH?  */
+    iol_phy_en(false);                     /* Hi-Z for the probe M-sequences   */
+    iol_delay_us(50u);                     /* let the released level settle    */
+    iol_cq_idle_high = swuart_line_level(); /* diagnostic: device-driven HIGH? */
 }
 
 
@@ -542,7 +520,7 @@ iol_result_t iolink_master_establish(iol_device_info_t *info)
 
     iol_established = false;
 
-    for (uint32_t attempt = 0u; (attempt < 3u) && !com_found; attempt++)
+    for (uint32_t attempt = 0u; (attempt < 5u) && !com_found; attempt++) /* WURQ every ~15ms: official rhythm */
     {
         iolink_master_wake();
 
@@ -555,7 +533,7 @@ iol_result_t iolink_master_establish(iol_device_info_t *info)
             /* Startup probe: page read of MinCycleTime (Table B.3).
              * Retry a couple of times: the device may need a moment to
              * switch from SIO to COM mode after the wake-up. */
-            for (uint32_t probe = 0u; probe < 3u; probe++)
+            for (uint32_t probe = 0u; probe < 2u; probe++)
             {
                 res = iol_page_read(IOL_DPP_MINCYCLE, &page[IOL_DPP_MINCYCLE]);
                 iol_probe_err[b] = iol_last_phy_err;
@@ -565,7 +543,7 @@ iol_result_t iolink_master_establish(iol_device_info_t *info)
                     baud      = bauds[b];
                     break;
                 }
-                iol_delay_us(10000u); /* 10 ms between probes */
+                iol_delay_us(1000u); /* 1 ms between probes, official pacing */
             }
             if (com_found)
             {
