@@ -44,15 +44,16 @@ stop-bit/parity verification.
    DeviceID, the serial number (ISDU index 0x0015) and then the position
    register every 100 ms.
 
-## EN pin caveat
+## EN pin handling
 
-EN is currently hard-tied high. During the sensor's reply the TIOL112
-driver then stays enabled (push-pull). IO-Link drivers are current-limited so
-the device can usually overdrive the line, but reception may be marginal. If
-the sensor still does not answer or you get checksum/parity errors on the
-replies: bodge EN to a spare GPIO, set `IOL_PHY_EN_CONTROLLED 1` and the
-port/pin in `Core/Src/iolink_master.c` (EN high only while transmitting /
-waking, low while receiving).
+The TIOL112 EN pin is wired to **PAN_SENSOR_EN (PB14)**, so it is under
+firmware control: `iol_transact()` drives EN high only while transmitting
+(and during the wake-up pulse) and releases it (low, Hi-Z) while waiting for
+the sensor's reply. No hardware change needed.
+
+The `HAL_GPIO_WritePin(PAN_SENSOR_EN...)` call in main.c ("USER CODE BEGIN 2")
+is now redundant - `iolink_master_attach()` takes ownership of the pin - but
+harmless, since it runs before `iolink_app_init()`. It can be deleted.
 
 ## Troubleshooting
 

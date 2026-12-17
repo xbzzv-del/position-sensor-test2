@@ -29,6 +29,7 @@
  */
 #include "iolink_master.h"
 #include "iolink_swuart.h"
+#include "main.h" /* PAN_SENSOR_EN label macros (TIOL112 EN on PB14) */
 #include <string.h>
 
 /* ------------------------------------------------------------------------ */
@@ -44,16 +45,23 @@
 #define IOL_PHY_INVERTED  1
 
 /* --- TIOL112 EN control ---------------------------------------------------
+ * The TIOL112 EN pin is wired to PAN_SENSOR_EN (PB14) on this board.
  * EN high enables the C/Q driver (transmit / wake-up pulse), EN low puts it
- * in Hi-Z so the device can drive the line during its reply. EN has a weak
- * internal pull-down: never leave it floating.
- * With EN hard-tied high (current board) reception relies on the device
- * overdriving the master's current-limited driver - IO-Link permits this,
- * but the clean setup is EN on a GPIO (set IOL_PHY_EN_CONTROLLED to 1).
+ * in Hi-Z so the device can drive the line during its reply.
+ *
+ * NOTE: main.c drives PAN_SENSOR_EN high once at startup; that call is now
+ * redundant (iolink_master_attach() takes ownership of the pin and releases
+ * it). It is harmless because it runs BEFORE iolink_app_init(), but it can
+ * be deleted from the "USER CODE BEGIN 2" section.
  */
-#define IOL_PHY_EN_CONTROLLED 0    /* 1 = EN wired to the GPIO below        */
-#define IOL_PHY_EN_GPIO_PORT  GPIOB
-#define IOL_PHY_EN_PIN       GPIO_PIN_6 /* TP3 - adjust to your wiring     */
+#define IOL_PHY_EN_CONTROLLED 1
+#ifdef PAN_SENSOR_EN_GPIO_Port
+#define IOL_PHY_EN_GPIO_PORT  PAN_SENSOR_EN_GPIO_Port
+#define IOL_PHY_EN_PIN       PAN_SENSOR_EN_Pin
+#else
+#define IOL_PHY_EN_GPIO_PORT  GPIOB      /* PAN_SENSOR_EN = PB14 */
+#define IOL_PHY_EN_PIN       GPIO_PIN_14
+#endif
 #define IOL_PHY_EN_ENABLE_US 10u   /* driver enable delay (datasheet typ 4 us) */
 #define IOL_PHY_EN_DISABLE_US 10u /* driver release delay (datasheet typ 4 us) */
 
