@@ -1,4 +1,3 @@
-successfully downloaded text file (SHA: 01a3f871ff18177018b34cd4fcafce142a549d22)successfully downloaded text file (SHA: a49d7dbfe94441eda204fb8d14b3fa712156ebdf)/**
  ******************************************************************************
  * @file    iolink_master.h
  * @brief   Minimal IO-Link (IEC 61131-9, v1.1.x wired) master data link layer

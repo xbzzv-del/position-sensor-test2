@@ -1,4 +1,3 @@
-successfully downloaded text file (SHA: 94fb2c080b878dae0ac323dacfcc0a056d34882c)/**
  ******************************************************************************
  * @file    iolink_swuart.c
  * @brief   Bit-banged 11-bit IO-Link UART with TIOL112 inversion handling.
